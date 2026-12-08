@@ -599,6 +599,8 @@
             const [teacherPass, setTeacherPass] = useState('');
             const [mapelList, setMapelList] = useState(MAPEL_LIST);
             const [adminUser, setAdminUser] = useState('');
+            const [guruUser, setGuruUser] = useState('');
+            const [guruNama, setGuruNama] = useState('');
             const [adminView, setAdminView] = useState('home'); // home | guru | mapel | pilih_mapel
             const [adminTarget, setAdminTarget] = useState('daftar_soal');
             const [adminStats, setAdminStats] = useState(null);
@@ -746,6 +748,7 @@
                         const isAdm = t.role === 'admin';
                         setRole(isAdm ? 'admin' : 'guru');
                         if (isAdm) { setAdminUser(t.user || ''); setAdminView(t.view || 'home'); setAdminTarget(t.target || 'daftar_soal'); }
+                        else { setGuruUser(t.user || ''); setGuruNama(t.nama || ''); }
                         setTeacherPass(t.pass);
                         setSelectedTeacherMapel(t.mapel || '');
                         if (t.menu) setActiveGuruMenu(t.menu);
@@ -771,10 +774,10 @@
                 try {
                     sessionStorage.setItem(TEACHER_SESSION_KEY, JSON.stringify({
                         pass: teacherPass, mapel: selectedTeacherMapel, menu: activeGuruMenu, time: Date.now(),
-                        role: role === 'admin' ? 'admin' : 'guru', user: adminUser, step, view: adminView, target: adminTarget
+                        role: role === 'admin' ? 'admin' : 'guru', user: role === 'admin' ? adminUser : guruUser, nama: guruNama, step, view: adminView, target: adminTarget
                     }));
                 } catch (e) {}
-            }, [step, role, adminUser, adminView, adminTarget, teacherPass, selectedTeacherMapel, activeGuruMenu]);
+            }, [step, role, adminUser, guruUser, guruNama, adminView, adminTarget, teacherPass, selectedTeacherMapel, activeGuruMenu]);
 
             // Setiap klik/ketik/sentuh dihitung sebagai aktivitas
             useEffect(() => {
@@ -792,8 +795,12 @@
                     try {
                         const r = role === 'admin'
                             ? await gasGet({ action: 'loginAdmin', user: adminUser, pass: teacherPass })
-                            : await gasGet({ action: 'loginGuru', pass: teacherPass });
+                            : await gasGet({ action: 'loginGuru', user: guruUser, pass: teacherPass });
                         if (r && r.ok) {
+                            if (role !== 'admin' && r.mapel) {
+                                setMapelList(r.mapel);
+                                if (selectedTeacherMapel && !r.mapel.includes(selectedTeacherMapel)) setSelectedTeacherMapel('');
+                            }
                             fetchResultsFromGas();
                             fetchBankSoal();
                             fetchPassages();
@@ -828,6 +835,10 @@
 
             // Panggilan GET ke Apps Script yang hasilnya perlu dibaca (validasi token, login guru, dsb.)
             const gasGet = async (params) => {
+                // Setiap permintaan yang membawa password otomatis membawa username akun yang sedang login
+                if (params.pass !== undefined && params.user === undefined) {
+                    params = { ...params, user: role === 'admin' ? adminUser : guruUser };
+                }
                 const qs = new URLSearchParams(params).toString();
                 const res = await fetch(`${gasUrl}${gasUrl.includes('?') ? '&' : '?'}${qs}`);
                 return await res.json();
@@ -1152,7 +1163,7 @@
                     await fetch(gasUrl, {
                         method: 'POST', mode: 'no-cors',
                         headers: { 'Content-Type': 'text/plain' },
-                        body: JSON.stringify({ ...payload, pass: teacherPass })
+                        body: JSON.stringify({ ...payload, pass: teacherPass, user: role === 'admin' ? adminUser : guruUser })
                     });
                 } catch (e) { console.error(label, e); }
             };
@@ -1161,26 +1172,29 @@
                 if (isLoggingIn) return;
                 setTeacherError('');
                 if (!gasUrl) {
-                    setTeacherError("Hubungkan database dulu (klik \"Set Web App URL\" di bawah), karena password guru diperiksa di server.");
+                    setTeacherError("Hubungkan database dulu (klik \"Set Web App URL\" di bawah), karena login diperiksa di server.");
                     return;
                 }
-                if (!teacherPass) {
-                    setTeacherError("Password guru wajib diisi.");
+                if (!guruUser.trim() || !teacherPass) {
+                    setTeacherError("Username dan password guru wajib diisi.");
                     return;
                 }
                 setIsLoggingIn(true);
                 try {
-                    const r = await gasGet({ action: 'loginGuru', pass: teacherPass });
+                    const r = await gasGet({ action: 'loginGuru', user: guruUser.trim(), pass: teacherPass });
                     if (r && r.ok) {
-                        setSelectedTeacherMapel('');
+                        const ml = r.mapel || [];
+                        setGuruNama(r.nama || guruUser.trim());
+                        setMapelList(ml);
+                        setSelectedTeacherMapel(ml.length === 1 ? ml[0] : '');
                         setTokenInfo(null);
+                        setActiveGuruMenu('input_soal');
                         setStep('guru_dashboard');
                         fetchResultsFromGas();
                         fetchBankSoal();
                         fetchPassages();
-                        fetchMapelList();
                     } else {
-                        setTeacherError((r && r.message) || "Password Guru salah!");
+                        setTeacherError((r && r.message) || "Username atau password salah!");
                     }
                 } catch (e) {
                     setTeacherError("Tidak dapat terhubung ke server. Periksa koneksi internet dan URL Web App.");
@@ -1577,6 +1591,9 @@
                 setStudent({ name: '', nisn: '', kelas: 'Kelas VII', token: '' });
                 setTeacherPass('');
                 setAdminUser('');
+                setGuruUser('');
+                setGuruNama('');
+                setMapelList(MAPEL_LIST);
                 setAdminView('home');
                 setAdminStats(null);
                 setAdminGuru([]);
@@ -1602,7 +1619,7 @@
                                 </p>
                                 <input
                                     type="text"
-                                    placeholder="https://script.google.com/macros/s/AKfycbzzCt2Lpehydsm6AMeYYhv7CkVu-VvCK0Kc271V3FL4FpB3gqUlOnBqf6cCLVxNbtLNBw/exec"
+                                    placeholder="https://script.google.com/macros/s/AKfycbx.../exec"
                                     className={`w-full ${t.input} rounded-2xl p-3.5 text-xs mb-4 transition`}
                                     value={gasDraft}
                                     onChange={(e) => setGasDraft(e.target.value)}
@@ -1658,7 +1675,7 @@
                                         <i className="fas fa-user-graduate text-sm"></i> Portal Siswa
                                     </button>
                                     <button
-                                        onClick={() => { setRole('guru'); setTeacherError(''); }}
+                                        onClick={() => { setRole('guru'); setTeacherError(''); setTeacherPass(''); }}
                                         className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-center gap-2 ${role === 'guru' ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-600/30' : t.sub}`}
                                     >
                                         <i className="fas fa-chalkboard-user text-sm"></i> Portal Guru
@@ -1815,12 +1832,29 @@
                                             </div>
                                         )}
                                         <div>
+                                            <label className={`block text-xs ${t.label} mb-1.5`}>Username Guru</label>
+                                            <div className={`relative rounded-2xl ${t.input} transition-all`}>
+                                                <i className="fas fa-user text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 text-xs"></i>
+                                                <input
+                                                    id="guru-user"
+                                                    type="text"
+                                                    autoComplete="username"
+                                                    autoCapitalize="none"
+                                                    placeholder="Username dari admin..."
+                                                    className="w-full bg-transparent border-0 pl-10 pr-4 py-3 text-xs sm:text-sm focus:outline-none"
+                                                    value={guruUser}
+                                                    onChange={(e) => setGuruUser(e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div>
                                             <label className={`block text-xs ${t.label} mb-1.5`}>Password Akses Guru</label>
                                             <div className={`relative rounded-2xl ${t.input} transition-all`}>
                                                 <i className="fas fa-lock text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 text-xs"></i>
                                                 <input
                                                     type="password"
                                                     placeholder="Masukkan password guru..."
+                                                    id="guru-pass"
                                                     className="w-full bg-transparent border-0 pl-10 pr-4 py-3 text-xs sm:text-sm focus:outline-none"
                                                     value={teacherPass}
                                                     onChange={(e) => setTeacherPass(e.target.value)}
@@ -2105,7 +2139,7 @@
                                 <Logo className="w-full h-full object-contain" />
                             </div>
                             <div>
-                                <h1 className={`text-base font-bold ${t.title}`}>{role === 'admin' ? 'Admin CBT – Kelola Mapel' : 'Dashboard Guru & Pengawas CBT'}</h1>
+                                <h1 className={`text-base font-bold ${t.title}`}>{role === 'admin' ? 'Admin CBT – Kelola Mapel' : 'Dashboard Guru & Pengawas CBT'}{role !== 'admin' && guruNama ? ' – ' + guruNama : ''}</h1>
                                 <p className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold">SMP Muhammadiyah PKBS Surakarta</p>
                             </div>
                         </div>
@@ -2164,6 +2198,11 @@
                                         Pilih mata pelajaran yang ingin Anda kelola untuk menginput soal, melihat bank soal, atau memantau hasil ujian.
                                     </p>
                                 </div>
+                                {role !== 'admin' && mapelList.length === 0 && (
+                                    <div className="w-full max-w-md bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 text-xs text-amber-700 dark:text-amber-300 text-center font-medium">
+                                        <i className="fas fa-circle-info mr-1.5"></i>Akun Anda belum dimapping ke mata pelajaran mana pun. Hubungi admin untuk menambahkan mapel.
+                                    </div>
+                                )}
                                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 w-full">
                                     {mapelList.map((m) => (
                                         <button
