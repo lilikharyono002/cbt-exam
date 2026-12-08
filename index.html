@@ -71,7 +71,7 @@
     <script type="text/babel">
         const { useState, useEffect, useRef, Component } = React;
 
-        const DEFAULT_GAS_URL = "https://script.google.com/macros/s/AKfycbztLyZuduyezaFqLLGK8hkg71lsiVxmrYTLEhteNx8ZCKUCabi8s-EIjYdLSYbXsYSy5g/exec";
+        const DEFAULT_GAS_URL = "https://script.google.com/macros/s/AKfycbzzCt2Lpehydsm6AMeYYhv7CkVu-VvCK0Kc271V3FL4FpB3gqUlOnBqf6cCLVxNbtLNBw/exec";
         const SESSION_KEY = 'cbt_exam_session_data';
         const SESSION_TIMEOUT = 15 * 60 * 1000; // 15 menit tanpa aktivitas -> kembali ke halaman login
         const TEACHER_SESSION_KEY = 'cbt_teacher_session';
@@ -484,9 +484,15 @@
         };
 
         // Penilaian dilakukan di SERVER (Kode.gs). Browser tidak memegang kunci jawaban.
+        const stableSortByType = (qList) => qList
+            .map((q, i) => ({ q, i }))
+            .sort((a, b) => ((TYPE_ORDER[a.q.type || 'pilihan_ganda'] || 1) - (TYPE_ORDER[b.q.type || 'pilihan_ganda'] || 1)) || (a.i - b.i))
+            .map(x => x.q);
 
         // Rapikan soal yang diterima dari server (tanpa kunci jawaban)
-        const cleanServerQuestions = (list) => sortQuestionsByRules((list || []).map((q, i) => ({
+        // Urutan soal siswa ditentukan server (diacak per siswa di dalam tiap jenis soal). Klien hanya
+        // memastikan jenis soal tetap berurutan; sort bersifat stabil sehingga urutan acak dari server tetap.
+        const cleanServerQuestions = (list) => stableSortByType((list || []).map((q, i) => ({
             ...q,
             id: q.id !== undefined && q.id !== '' ? q.id : i + 1,
             type: q.type || 'pilihan_ganda',
@@ -591,6 +597,17 @@
 
             // Guru
             const [teacherPass, setTeacherPass] = useState('');
+            const [mapelList, setMapelList] = useState(MAPEL_LIST);
+            const [adminUser, setAdminUser] = useState('');
+            const [adminView, setAdminView] = useState('home'); // home | guru | mapel | pilih_mapel
+            const [adminTarget, setAdminTarget] = useState('daftar_soal');
+            const [adminStats, setAdminStats] = useState(null);
+            const [adminGuru, setAdminGuru] = useState([]);
+            const [adminMsg, setAdminMsg] = useState({ type: '', text: '' });
+            const [adminBusy, setAdminBusy] = useState(false);
+            const emptyGuruForm = () => ({ id: '', nama: '', username: '', password: '', mapel: [], aktif: true });
+            const [guruForm, setGuruForm] = useState(emptyGuruForm());
+            const [newMapelName, setNewMapelName] = useState('');
             const [teacherError, setTeacherError] = useState('');
             const [selectedTeacherMapel, setSelectedTeacherMapel] = useState('');
             const [activeGuruMenu, setActiveGuruMenu] = useState('input_soal');
@@ -726,11 +743,13 @@
                     if (!raw) return;
                     const t = JSON.parse(raw);
                     if (t && t.pass && t.time && (Date.now() - t.time < SESSION_TIMEOUT)) {
-                        setRole('guru');
+                        const isAdm = t.role === 'admin';
+                        setRole(isAdm ? 'admin' : 'guru');
+                        if (isAdm) { setAdminUser(t.user || ''); setAdminView(t.view || 'home'); setAdminTarget(t.target || 'daftar_soal'); }
                         setTeacherPass(t.pass);
                         setSelectedTeacherMapel(t.mapel || '');
                         if (t.menu) setActiveGuruMenu(t.menu);
-                        setStep('guru_dashboard');
+                        setStep(isAdm && (t.step !== 'guru_dashboard' || !t.mapel) ? 'admin_dashboard' : 'guru_dashboard');
                         setTeacherRestored(n => n + 1);
                     } else {
                         sessionStorage.removeItem(TEACHER_SESSION_KEY);
@@ -748,17 +767,18 @@
 
             // Simpan posisi dashboard (mapel & menu) + perbarui waktu aktivitas
             useEffect(() => {
-                if (step !== 'guru_dashboard' || !teacherPass) return;
+                if ((step !== 'guru_dashboard' && step !== 'admin_dashboard') || !teacherPass) return;
                 try {
                     sessionStorage.setItem(TEACHER_SESSION_KEY, JSON.stringify({
-                        pass: teacherPass, mapel: selectedTeacherMapel, menu: activeGuruMenu, time: Date.now()
+                        pass: teacherPass, mapel: selectedTeacherMapel, menu: activeGuruMenu, time: Date.now(),
+                        role: role === 'admin' ? 'admin' : 'guru', user: adminUser, step, view: adminView, target: adminTarget
                     }));
                 } catch (e) {}
-            }, [step, teacherPass, selectedTeacherMapel, activeGuruMenu]);
+            }, [step, role, adminUser, adminView, adminTarget, teacherPass, selectedTeacherMapel, activeGuruMenu]);
 
             // Setiap klik/ketik/sentuh dihitung sebagai aktivitas
             useEffect(() => {
-                if (step !== 'guru_dashboard') return;
+                if (step !== 'guru_dashboard' && step !== 'admin_dashboard') return;
                 let last = 0;
                 const touch = () => { const n = Date.now(); if (n - last > 5000) { last = n; saveTeacherSession(); } };
                 ['click', 'keydown', 'touchstart'].forEach(ev => window.addEventListener(ev, touch));
@@ -770,11 +790,15 @@
                 if (!teacherRestored) return;
                 (async () => {
                     try {
-                        const r = await gasGet({ action: 'loginGuru', pass: teacherPass });
+                        const r = role === 'admin'
+                            ? await gasGet({ action: 'loginAdmin', user: adminUser, pass: teacherPass })
+                            : await gasGet({ action: 'loginGuru', pass: teacherPass });
                         if (r && r.ok) {
                             fetchResultsFromGas();
                             fetchBankSoal();
                             fetchPassages();
+                            fetchMapelList();
+                            if (role === 'admin') fetchAdminData();
                             if (selectedTeacherMapel) fetchTokenInfo(selectedTeacherMapel);
                         } else {
                             handleLogout();
@@ -1154,6 +1178,7 @@
                         fetchResultsFromGas();
                         fetchBankSoal();
                         fetchPassages();
+                        fetchMapelList();
                     } else {
                         setTeacherError((r && r.message) || "Password Guru salah!");
                     }
@@ -1162,6 +1187,115 @@
                 } finally {
                     setIsLoggingIn(false);
                 }
+            };
+
+            // ---------- Admin ----------
+            const fetchMapelList = async (passOverride) => {
+                try {
+                    const r = await gasGet({ action: 'getMapelList', pass: passOverride || teacherPass });
+                    if (r && r.ok && r.mapel && r.mapel.length) setMapelList(r.mapel);
+                } catch (e) {}
+            };
+
+            const fetchAdminData = async (passOverride) => {
+                const pass = passOverride || teacherPass;
+                try {
+                    const [st, g] = await Promise.all([
+                        gasGet({ action: 'getStatistik', pass }),
+                        gasGet({ action: 'getGuru', pass })
+                    ]);
+                    if (st && st.ok) setAdminStats(st);
+                    if (g && g.ok) setAdminGuru(g.guru || []);
+                } catch (e) {
+                    setAdminMsg({ type: 'err', text: 'Gagal memuat data dari server.' });
+                }
+            };
+
+            const handleAdminLogin = async () => {
+                if (isLoggingIn) return;
+                setTeacherError('');
+                if (!gasUrl) { setTeacherError('Hubungkan database dulu (klik "Set Web App URL" di bawah), karena login diperiksa di server.'); return; }
+                if (!adminUser.trim() || !teacherPass) { setTeacherError('Username dan password admin wajib diisi.'); return; }
+                setIsLoggingIn(true);
+                try {
+                    const r = await gasGet({ action: 'loginAdmin', user: adminUser.trim(), pass: teacherPass });
+                    if (r && r.ok) {
+                        setSelectedTeacherMapel('');
+                        setTokenInfo(null);
+                        setAdminView('home');
+                        setAdminMsg({ type: '', text: '' });
+                        setStep('admin_dashboard');
+                        fetchAdminData(teacherPass);
+                        fetchMapelList(teacherPass);
+                        fetchResultsFromGas();
+                        fetchBankSoal();
+                        fetchPassages();
+                    } else {
+                        setTeacherError((r && r.message) || 'Username atau password admin salah!');
+                    }
+                } catch (e) {
+                    setTeacherError('Tidak dapat terhubung ke server. Periksa koneksi internet dan URL Web App.');
+                } finally {
+                    setIsLoggingIn(false);
+                }
+            };
+
+            // Panggilan admin generik: tampilkan pesan, muat ulang data bila berhasil
+            const adminAct = async (params, okText) => {
+                setAdminBusy(true);
+                setAdminMsg({ type: '', text: '' });
+                try {
+                    const r = await gasGet({ ...params, pass: teacherPass });
+                    if (r && r.ok) {
+                        setAdminMsg({ type: 'ok', text: okText });
+                        await fetchAdminData();
+                        await fetchMapelList();
+                        return true;
+                    }
+                    setAdminMsg({ type: 'err', text: (r && r.message) || 'Permintaan gagal.' });
+                } catch (e) {
+                    setAdminMsg({ type: 'err', text: 'Tidak dapat terhubung ke server.' });
+                } finally {
+                    setAdminBusy(false);
+                }
+                return false;
+            };
+
+            const saveGuruForm = async () => {
+                const f = guruForm;
+                const ok = await adminAct({
+                    action: f.id ? 'updateGuru' : 'addGuru',
+                    id: f.id, nama: f.nama, username: f.username, password: f.password,
+                    mapel: JSON.stringify(f.mapel), aktif: f.aktif ? 'true' : 'false'
+                }, f.id ? 'Data guru diperbarui.' : 'Guru baru ditambahkan.');
+                if (ok) setGuruForm(emptyGuruForm());
+            };
+
+            const removeGuru = async (g) => {
+                if (!window.confirm('Hapus akun guru "' + g.nama + '"?')) return;
+                const ok = await adminAct({ action: 'deleteGuru', id: g.id }, 'Akun guru dihapus.');
+                if (ok && guruForm.id === g.id) setGuruForm(emptyGuruForm());
+            };
+
+            const addMapelAdmin = async () => {
+                const ok = await adminAct({ action: 'addMapel', nama: newMapelName }, 'Mapel ditambahkan.');
+                if (ok) setNewMapelName('');
+            };
+
+            const openMapelWorkspace = (m, menu) => {
+                selectSubjectForTeacher(m);
+                setActiveGuruMenu(menu);
+                setStep('guru_dashboard');
+                if (menu === 'hasil_ujian') fetchResultsFromGas();
+                if (menu === 'generate_token') fetchTokenInfo(m);
+            };
+
+            const backToAdmin = (view) => {
+                setSelectedTeacherMapel('');
+                setAdminView(view || 'home');
+                setAdminMsg({ type: '', text: '' });
+                setStep('admin_dashboard');
+                fetchAdminData();
             };
 
             const selectSubjectForTeacher = (m) => {
@@ -1442,6 +1576,12 @@
                 setTicket('');
                 setStudent({ name: '', nisn: '', kelas: 'Kelas VII', token: '' });
                 setTeacherPass('');
+                setAdminUser('');
+                setAdminView('home');
+                setAdminStats(null);
+                setAdminGuru([]);
+                setGuruForm(emptyGuruForm());
+                setAdminMsg({ type: '', text: '' });
                 setSelectedTeacherMapel('');
                 setSelectedMapel('');
                 setTokenInfo(null);
@@ -1522,6 +1662,12 @@
                                         className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-center gap-2 ${role === 'guru' ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-600/30' : t.sub}`}
                                     >
                                         <i className="fas fa-chalkboard-user text-sm"></i> Portal Guru
+                                    </button>
+                                    <button
+                                        onClick={() => { setRole('admin'); setTeacherError(''); setTeacherPass(''); }}
+                                        className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-center gap-2 ${role === 'admin' ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-600/30' : t.sub}`}
+                                    >
+                                        <i className="fas fa-user-shield text-sm"></i> Portal Admin
                                     </button>
                                 </div>
 
@@ -1609,6 +1755,57 @@
                                     </div>
                                 )}
 
+                                {role === 'admin' && (
+                                    <div className="space-y-4">
+                                        {teacherError && (
+                                            <div className="bg-red-500/10 border border-red-500/40 rounded-2xl p-3 text-xs text-red-600 dark:text-red-300 flex items-center gap-2 font-medium">
+                                                <i className="fas fa-triangle-exclamation text-red-500"></i>
+                                                <span>{teacherError}</span>
+                                            </div>
+                                        )}
+                                        <div>
+                                            <label className={`block text-xs ${t.label} mb-1.5`}>Username Admin</label>
+                                            <div className={`relative rounded-2xl ${t.input} transition-all`}>
+                                                <i className="fas fa-user text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 text-xs"></i>
+                                                <input
+                                                    id="admin-user"
+                                                    type="text"
+                                                    autoComplete="username"
+                                                    placeholder="Username admin..."
+                                                    className="w-full bg-transparent border-0 pl-10 pr-4 py-3 text-xs sm:text-sm focus:outline-none"
+                                                    value={adminUser}
+                                                    onChange={(e) => setAdminUser(e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <label className={`block text-xs ${t.label} mb-1.5`}>Password Admin</label>
+                                            <div className={`relative rounded-2xl ${t.input} transition-all`}>
+                                                <i className="fas fa-lock text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 text-xs"></i>
+                                                <input
+                                                    id="admin-pass"
+                                                    type="password"
+                                                    autoComplete="current-password"
+                                                    placeholder="Masukkan password admin..."
+                                                    className="w-full bg-transparent border-0 pl-10 pr-4 py-3 text-xs sm:text-sm focus:outline-none"
+                                                    value={teacherPass}
+                                                    onChange={(e) => setTeacherPass(e.target.value)}
+                                                    onKeyDown={(e) => { if (e.key === 'Enter') handleAdminLogin(); }}
+                                                />
+                                            </div>
+                                        </div>
+                                        <button
+                                            id="admin-login-btn"
+                                            onClick={handleAdminLogin}
+                                            disabled={isLoggingIn}
+                                            className="w-full py-3.5 bg-gradient-to-r from-indigo-600 hover:from-indigo-500 to-violet-600 hover:to-violet-500 disabled:opacity-60 text-white rounded-2xl font-bold text-xs sm:text-sm shadow-xl shadow-indigo-600/25 transition-all duration-200 flex items-center justify-center gap-2"
+                                        >
+                                            <i className={`fas ${isLoggingIn ? 'fa-spinner fa-spin' : 'fa-right-to-bracket'}`}></i>
+                                            <span>{isLoggingIn ? 'Memeriksa Akun...' : 'Masuk Dashboard Admin'}</span>
+                                        </button>
+                                    </div>
+                                )}
+
                                 {role === 'guru' && (
                                     <div className="space-y-4">
                                         {teacherError && (
@@ -1659,6 +1856,245 @@
             }
 
             // =====================================================
+            // LAYAR: DASHBOARD ADMIN
+            // =====================================================
+            if (step === 'admin_dashboard') {
+                const card = `${t.sidebar} rounded-2xl p-5 sm:p-6`;
+                const inputCls = `w-full rounded-xl ${t.input} px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none`;
+                const stats = adminStats || { mapel: [], jumlahGuru: 0, guruAktif: 0, jumlahSoal: 0, jumlahHasil: 0 };
+                const statOf = (nama) => (stats.mapel || []).find(x => x.nama.toLowerCase() === String(nama).toLowerCase()) || { soal: 0, hasil: 0, bacaan: 0, aktif: true };
+
+                const menus = [
+                    { key: 'guru', icon: 'fa-chalkboard-user', title: '1. Master Guru', desc: 'Akun guru & mapping mapel yang boleh diakses', color: 'from-indigo-600 to-violet-600', go: () => { setAdminMsg({ type: '', text: '' }); setAdminView('guru'); } },
+                    { key: 'mapel', icon: 'fa-book-bookmark', title: '2. Master Mapel', desc: 'Tambah, aktif/nonaktifkan, hapus mata pelajaran', color: 'from-emerald-600 to-teal-600', go: () => { setAdminMsg({ type: '', text: '' }); setAdminView('mapel'); } },
+                    { key: 'soal', icon: 'fa-list-check', title: '3. Master Soal-soal', desc: 'Input & kelola bank soal per mapel', color: 'from-sky-600 to-blue-600', go: () => { setAdminTarget('daftar_soal'); setAdminView('pilih_mapel'); } },
+                    { key: 'token', icon: 'fa-key', title: '4. Pengaturan Token Soal', desc: 'Generate token, durasi, tampilkan nilai', color: 'from-amber-500 to-orange-600', go: () => { setAdminTarget('generate_token'); setAdminView('pilih_mapel'); } },
+                    { key: 'hasil', icon: 'fa-square-poll-vertical', title: '5. Hasil Ujian', desc: 'Nilai siswa, unduh & hapus hasil', color: 'from-rose-500 to-pink-600', go: () => { setAdminTarget('hasil_ujian'); setAdminView('pilih_mapel'); } },
+                    { key: 'bacaan', icon: 'fa-book-open', title: '6. Teks Bacaan', desc: 'Cerita/paragraf untuk beberapa soal', color: 'from-fuchsia-600 to-purple-600', go: () => { setAdminTarget('bacaan'); setAdminView('pilih_mapel'); } }
+                ];
+                const targetLabel = { daftar_soal: 'Master Soal-soal', generate_token: 'Pengaturan Token Soal', hasil_ujian: 'Hasil Ujian', bacaan: 'Teks Bacaan' }[adminTarget] || '';
+
+                const msgBox = adminMsg.text ? (
+                    <div className={`rounded-2xl p-3 text-xs font-medium flex items-center gap-2 border ${adminMsg.type === 'ok' ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 border-red-500/40 text-red-600 dark:text-red-300'}`}>
+                        <i className={`fas ${adminMsg.type === 'ok' ? 'fa-circle-check' : 'fa-triangle-exclamation'}`}></i>
+                        <span>{adminMsg.text}</span>
+                    </div>
+                ) : null;
+
+                const toggleFormMapel = (m) => setGuruForm(f => ({ ...f, mapel: f.mapel.includes(m) ? f.mapel.filter(x => x !== m) : [...f.mapel, m] }));
+
+                return withModals(
+                    <div className={`min-h-screen ${t.bg} flex flex-col transition-colors duration-300`}>
+                        <header className={`${t.header} sticky top-0 z-30 px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4`}>
+                            <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 bg-slate-900 rounded-xl flex items-center justify-center border border-indigo-500/30 p-1">
+                                    <Logo className="w-full h-full object-contain" />
+                                </div>
+                                <div>
+                                    <h1 className={`text-base font-bold ${t.title}`}>Dashboard Admin CBT</h1>
+                                    <p className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold">SMP Muhammadiyah PKBS Surakarta</p>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3">
+                                {adminView !== 'home' && (
+                                    <button id="admin-home" onClick={() => { setAdminMsg({ type: '', text: '' }); setAdminView('home'); }} className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5">
+                                        <i className="fas fa-house"></i><span className="hidden sm:inline">Menu Utama</span>
+                                    </button>
+                                )}
+                                <button onClick={toggleTheme} className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${t.btnSecondary}`}>
+                                    <i className={`fas ${theme === 'light' ? 'fa-moon text-indigo-600' : 'fa-sun text-amber-400'}`}></i>
+                                </button>
+                                <span className={`text-xs ${t.sub} hidden sm:inline`}><i className="fas fa-user-shield text-indigo-500 mr-1.5"></i>{adminUser}</span>
+                                <button onClick={handleLogout} className="px-3.5 py-2 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 rounded-xl text-xs font-semibold border border-red-500/30 flex items-center gap-1.5 transition">
+                                    <i className="fas fa-right-from-bracket"></i><span>Keluar</span>
+                                </button>
+                            </div>
+                        </header>
+
+                        <div className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 space-y-5">
+                            {/* ---------- MENU UTAMA ---------- */}
+                            {adminView === 'home' && (
+                                <React.Fragment>
+                                    <div>
+                                        <h2 className={`text-xl sm:text-2xl font-black ${t.title}`}>Selamat datang, Admin</h2>
+                                        <p className={`text-xs ${t.sub} mt-1`}>Atur akun guru dan mapel yang boleh dikelola masing-masing guru.</p>
+                                    </div>
+                                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                                        {[
+                                            ['Guru', stats.jumlahGuru, 'fa-chalkboard-user'],
+                                            ['Mapel', (stats.mapel || []).length, 'fa-book-bookmark'],
+                                            ['Total Soal', stats.jumlahSoal, 'fa-list-check'],
+                                            ['Hasil Ujian', stats.jumlahHasil, 'fa-square-poll-vertical']
+                                        ].map(([label, val, ic]) => (
+                                            <div key={label} className={`${card} !p-4 flex items-center gap-3`}>
+                                                <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 flex items-center justify-center border border-indigo-200 dark:border-indigo-500/30"><i className={`fas ${ic}`}></i></div>
+                                                <div>
+                                                    <div className={`text-xl font-black ${t.title}`} data-stat={label}>{val}</div>
+                                                    <div className={`text-[11px] ${t.sub}`}>{label}</div>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                        {menus.map(m => (
+                                            <button key={m.key} data-menu={m.key} onClick={m.go} className={`${card} text-left hover:shadow-lg transition group flex items-start gap-4 cursor-pointer`}>
+                                                <div className={`w-12 h-12 shrink-0 rounded-2xl bg-gradient-to-br ${m.color} text-white flex items-center justify-center shadow-md`}>
+                                                    <i className={`fas ${m.icon} text-lg`}></i>
+                                                </div>
+                                                <div>
+                                                    <h3 className={`text-sm font-bold ${t.title}`}>{m.title}</h3>
+                                                    <p className={`text-[11px] ${t.sub} mt-1 leading-relaxed`}>{m.desc}</p>
+                                                </div>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </React.Fragment>
+                            )}
+
+                            {/* ---------- MASTER GURU ---------- */}
+                            {adminView === 'guru' && (
+                                <React.Fragment>
+                                    <h2 className={`text-lg font-black ${t.title}`}><i className="fas fa-chalkboard-user text-indigo-500 mr-2"></i>Master Guru & Mapping Mapel</h2>
+                                    {msgBox}
+                                    <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+                                        <div className={`${card} lg:col-span-2 space-y-3 h-fit`}>
+                                            <h3 className={`text-sm font-bold ${t.title}`}>{guruForm.id ? 'Ubah Data Guru' : 'Tambah Guru Baru'}</h3>
+                                            <div>
+                                                <label className={`block text-xs ${t.label} mb-1`}>Nama Lengkap</label>
+                                                <input id="g-nama" className={inputCls} value={guruForm.nama} onChange={e => setGuruForm({ ...guruForm, nama: e.target.value })} placeholder="mis. Budi Santoso, S.Pd." />
+                                            </div>
+                                            <div>
+                                                <label className={`block text-xs ${t.label} mb-1`}>Username</label>
+                                                <input id="g-user" className={inputCls} value={guruForm.username} onChange={e => setGuruForm({ ...guruForm, username: e.target.value })} placeholder="huruf kecil/angka, min. 3" autoCapitalize="none" />
+                                            </div>
+                                            <div>
+                                                <label className={`block text-xs ${t.label} mb-1`}>{guruForm.id ? 'Password Baru (kosongkan jika tidak diganti)' : 'Password (min. 6 karakter)'}</label>
+                                                <input id="g-pass" type="text" autoComplete="off" className={inputCls} value={guruForm.password} onChange={e => setGuruForm({ ...guruForm, password: e.target.value })} />
+                                            </div>
+                                            <div>
+                                                <label className={`block text-xs ${t.label} mb-1.5`}>Mapel yang boleh diakses ({guruForm.mapel.length})</label>
+                                                <div className="grid grid-cols-2 gap-1.5 max-h-52 overflow-y-auto pr-1">
+                                                    {mapelList.map(m => (
+                                                        <label key={m} className={`flex items-center gap-2 text-xs px-2.5 py-2 rounded-lg border cursor-pointer ${guruForm.mapel.includes(m) ? 'bg-indigo-50 dark:bg-indigo-950/70 border-indigo-400 text-indigo-700 dark:text-indigo-300 font-bold' : `${t.btnSecondary}`}`}>
+                                                            <input type="checkbox" data-mapel={m} checked={guruForm.mapel.includes(m)} onChange={() => toggleFormMapel(m)} />
+                                                            <span>{m}</span>
+                                                        </label>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                            <label className={`flex items-center gap-2 text-xs ${t.label}`}>
+                                                <input type="checkbox" checked={guruForm.aktif} onChange={e => setGuruForm({ ...guruForm, aktif: e.target.checked })} /> Akun aktif
+                                            </label>
+                                            <div className="flex gap-2 pt-1">
+                                                <button id="g-save" disabled={adminBusy} onClick={saveGuruForm} className="flex-1 py-2.5 bg-gradient-to-r from-indigo-600 to-violet-600 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2">
+                                                    <i className={`fas ${adminBusy ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`}></i>{guruForm.id ? 'Simpan Perubahan' : 'Tambah Guru'}
+                                                </button>
+                                                {guruForm.id && (
+                                                    <button onClick={() => setGuruForm(emptyGuruForm())} className={`px-4 py-2.5 rounded-xl text-xs font-bold ${t.btnSecondary}`}>Batal</button>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <div className={`${card} lg:col-span-3`}>
+                                            <h3 className={`text-sm font-bold ${t.title} mb-3`}>Daftar Guru ({adminGuru.length})</h3>
+                                            {adminGuru.length === 0 ? (
+                                                <p className={`text-xs ${t.sub} py-6 text-center`}>Belum ada akun guru. Tambahkan lewat formulir di samping.</p>
+                                            ) : (
+                                                <div className="space-y-2.5">
+                                                    {adminGuru.map(g => (
+                                                        <div key={g.id} data-guru={g.username} className={`rounded-xl border ${theme === 'light' ? 'border-slate-200 bg-white' : 'border-slate-800 bg-slate-900/60'} p-3.5`}>
+                                                            <div className="flex flex-wrap items-start justify-between gap-2">
+                                                                <div>
+                                                                    <div className={`text-sm font-bold ${t.title}`}>{g.nama} {!g.aktif && <span className="ml-1 text-[10px] px-2 py-0.5 rounded-full bg-red-500/15 text-red-600 dark:text-red-400 font-bold">Nonaktif</span>}</div>
+                                                                    <div className={`text-[11px] ${t.sub}`}>@{g.username}</div>
+                                                                </div>
+                                                                <div className="flex gap-1.5">
+                                                                    <button onClick={() => { setAdminMsg({ type: '', text: '' }); setGuruForm({ id: g.id, nama: g.nama, username: g.username, password: '', mapel: g.mapel.filter(m => mapelList.includes(m)), aktif: g.aktif }); }} className="px-3 py-1.5 bg-indigo-600/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-600/20 rounded-lg text-[11px] font-bold border border-indigo-500/30"><i className="fas fa-pen mr-1"></i>Ubah</button>
+                                                                    <button onClick={() => removeGuru(g)} className="px-3 py-1.5 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 rounded-lg text-[11px] font-bold border border-red-500/30"><i className="fas fa-trash mr-1"></i>Hapus</button>
+                                                                </div>
+                                                            </div>
+                                                            <div className="flex flex-wrap gap-1.5 mt-2.5">
+                                                                {g.mapel.length === 0 ? <span className={`text-[11px] ${t.sub} italic`}>Belum ada mapel yang di-mapping</span> :
+                                                                    g.mapel.map(m => <span key={m} className="text-[10px] px-2 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-bold">{m}</span>)}
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </React.Fragment>
+                            )}
+
+                            {/* ---------- MASTER MAPEL ---------- */}
+                            {adminView === 'mapel' && (
+                                <React.Fragment>
+                                    <h2 className={`text-lg font-black ${t.title}`}><i className="fas fa-book-bookmark text-emerald-500 mr-2"></i>Master Mapel</h2>
+                                    {msgBox}
+                                    <div className={`${card} flex flex-wrap gap-2 items-end`}>
+                                        <div className="flex-1 min-w-[200px]">
+                                            <label className={`block text-xs ${t.label} mb-1`}>Tambah Mata Pelajaran</label>
+                                            <input id="m-nama" className={inputCls} value={newMapelName} onChange={e => setNewMapelName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addMapelAdmin(); }} placeholder="mis. Prakarya" />
+                                        </div>
+                                        <button id="m-add" disabled={adminBusy} onClick={addMapelAdmin} className="px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-2"><i className="fas fa-plus"></i>Tambah</button>
+                                    </div>
+                                    <div className={`${card} !p-0 overflow-hidden`}>
+                                        <div className="overflow-x-auto">
+                                            <table className="w-full text-xs">
+                                                <thead>
+                                                    <tr className={`${theme === 'light' ? 'bg-slate-100' : 'bg-slate-900/70'} ${t.label} text-left`}>
+                                                        <th className="px-4 py-3">Mapel</th><th className="px-3 py-3 text-center">Soal</th><th className="px-3 py-3 text-center">Hasil</th><th className="px-3 py-3 text-center">Status</th><th className="px-4 py-3 text-right">Aksi</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {(stats.mapel || []).map(m => (
+                                                        <tr key={m.nama} data-mapelrow={m.nama} className={`border-t ${theme === 'light' ? 'border-slate-200' : 'border-slate-800'}`}>
+                                                            <td className={`px-4 py-3 font-bold ${t.title}`}>{m.nama}</td>
+                                                            <td className={`px-3 py-3 text-center ${t.sub}`}>{m.soal}</td>
+                                                            <td className={`px-3 py-3 text-center ${t.sub}`}>{m.hasil}</td>
+                                                            <td className="px-3 py-3 text-center">
+                                                                <span className={`px-2 py-1 rounded-full text-[10px] font-bold ${m.aktif ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-slate-500/15 text-slate-500'}`}>{m.aktif ? 'Aktif' : 'Nonaktif'}</span>
+                                                            </td>
+                                                            <td className="px-4 py-3 text-right whitespace-nowrap">
+                                                                <button disabled={adminBusy} onClick={() => adminAct({ action: 'setMapelAktif', nama: m.nama, aktif: m.aktif ? 'false' : 'true' }, m.aktif ? 'Mapel dinonaktifkan.' : 'Mapel diaktifkan.')} className={`px-3 py-1.5 rounded-lg text-[11px] font-bold mr-1.5 ${t.btnSecondary}`}>{m.aktif ? 'Nonaktifkan' : 'Aktifkan'}</button>
+                                                                <button disabled={adminBusy} onClick={() => { if (window.confirm('Hapus mapel "' + m.nama + '"?')) adminAct({ action: 'deleteMapel', nama: m.nama }, 'Mapel dihapus.'); }} className="px-3 py-1.5 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 rounded-lg text-[11px] font-bold border border-red-500/30">Hapus</button>
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                    <p className={`text-[11px] ${t.sub}`}>Mapel yang dinonaktifkan tidak muncul di daftar mapel guru. Mapel yang sudah memiliki soal/hasil tidak bisa dihapus, cukup dinonaktifkan.</p>
+                                </React.Fragment>
+                            )}
+
+                            {/* ---------- PILIH MAPEL (Soal / Token / Hasil / Bacaan) ---------- */}
+                            {adminView === 'pilih_mapel' && (
+                                <React.Fragment>
+                                    <div>
+                                        <h2 className={`text-lg font-black ${t.title}`}>{targetLabel}</h2>
+                                        <p className={`text-xs ${t.sub} mt-1`}>Pilih mata pelajaran yang ingin dibuka.</p>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                                        {(stats.mapel && stats.mapel.length ? stats.mapel.filter(m => m.aktif).map(m => m.nama) : mapelList).map(m => {
+                                            const st = statOf(m);
+                                            return (
+                                                <button key={m} data-pick={m} onClick={() => openMapelWorkspace(m, adminTarget)} className={`${theme === 'light' ? 'bg-white hover:bg-indigo-50/80 border-slate-200' : 'glass-panel hover:bg-indigo-600/20 border-slate-800/80'} border rounded-2xl p-4 text-center transition-all group flex flex-col items-center gap-2 shadow-sm hover:shadow-md cursor-pointer`}>
+                                                    <div className="w-11 h-11 bg-indigo-50 dark:bg-slate-900 group-hover:bg-indigo-600 text-indigo-600 dark:text-indigo-400 group-hover:text-white rounded-2xl flex items-center justify-center border border-indigo-200 dark:border-indigo-500/30 transition-all"><i className="fas fa-book-open"></i></div>
+                                                    <h3 className={`text-xs font-bold ${t.title}`}>{m}</h3>
+                                                    <span className={`text-[10px] ${t.sub}`}>{st.soal} soal · {st.hasil} hasil</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </React.Fragment>
+                            )}
+                        </div>
+                    </div>
+                );
+            }
+
+            // =====================================================
             // LAYAR 2: DASHBOARD GURU
             // =====================================================
             if (step === 'guru_dashboard') {
@@ -1669,7 +2105,7 @@
                                 <Logo className="w-full h-full object-contain" />
                             </div>
                             <div>
-                                <h1 className={`text-base font-bold ${t.title}`}>Dashboard Guru & Pengawas CBT</h1>
+                                <h1 className={`text-base font-bold ${t.title}`}>{role === 'admin' ? 'Admin CBT – Kelola Mapel' : 'Dashboard Guru & Pengawas CBT'}</h1>
                                 <p className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold">SMP Muhammadiyah PKBS Surakarta</p>
                             </div>
                         </div>
@@ -1679,12 +2115,19 @@
                                 <span className="hidden sm:inline">{theme === 'light' ? 'Mode Gelap' : 'Mode Terang'}</span>
                             </button>
 
+                            {role === 'admin' && (
+                                <button id="back-admin" onClick={() => backToAdmin('home')} className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5">
+                                    <i className="fas fa-arrow-left"></i>
+                                    <span className="hidden sm:inline">Dashboard Admin</span>
+                                </button>
+                            )}
+
                             {withMapel && (
                                 <div className="flex items-center gap-2 bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-500/30 px-3.5 py-1.5 rounded-xl text-xs">
                                     <span className={`${t.sub} hidden sm:inline`}>Mapel:</span>
                                     <span className="font-bold text-indigo-700 dark:text-indigo-300">{selectedTeacherMapel}</span>
                                     <button
-                                        onClick={() => setSelectedTeacherMapel('')}
+                                        onClick={() => { if (role === 'admin') backToAdmin('pilih_mapel'); else setSelectedTeacherMapel(''); }}
                                         className="ml-1.5 px-2 py-0.5 bg-indigo-600 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1 hover:bg-indigo-700"
                                         title="Ganti Mata Pelajaran"
                                     >
@@ -1722,7 +2165,7 @@
                                     </p>
                                 </div>
                                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 w-full">
-                                    {MAPEL_LIST.map((m) => (
+                                    {mapelList.map((m) => (
                                         <button
                                             key={m}
                                             onClick={() => selectSubjectForTeacher(m)}
