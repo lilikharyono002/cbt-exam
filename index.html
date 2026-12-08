@@ -91,6 +91,18 @@
 
         const TYPE_ORDER = { 'pilihan_ganda': 1, 'menjodohkan': 2, 'benar_salah': 3, 'uraian': 4 };
 
+        const TINGKAT_ALL = ['Kelas VII', 'Kelas VIII', 'Kelas IX'];
+        const TINGKAT_LABEL = { 'Kelas VII': '7', 'Kelas VIII': '8', 'Kelas IX': '9' };
+        const KELAS_SISWA = ['7A', '8A', '8B', '9A', '9B'];
+        // '7A' / 'Kelas 8' / 'IX' -> 'Kelas VII' / 'Kelas VIII' / 'Kelas IX'
+        const tingkatKelas = (k) => {
+            const x = String(k || '').toLowerCase().replace(/^kelas\s*/, '').trim();
+            if (/^(viii|8)/.test(x)) return 'Kelas VIII';
+            if (/^(vii|7)/.test(x)) return 'Kelas VII';
+            if (/^(ix|9)/.test(x)) return 'Kelas IX';
+            return String(k || '').trim();
+        };
+
         const MAPEL_LIST = [
             "PAI", "Kemuhammadiyahan", "Bahasa Indonesia", "Bahasa Arab", "IPA",
             "Seni Rupa", "PKn", "Bahasa Jawa", "Matematika", "Bahasa Inggris",
@@ -590,7 +602,7 @@
             const [role, setRole] = useState('siswa');
             const [step, setStep] = useState('login');
 
-            const [student, setStudent] = useState({ name: '', nisn: '', kelas: 'Kelas VII', token: '' });
+            const [student, setStudent] = useState({ name: '', nisn: '', kelas: '7A', token: '' });
             const [selectedMapel, setSelectedMapel] = useState('');
             const [loginError, setLoginError] = useState('');
             const [zoomedImage, setZoomedImage] = useState(null);
@@ -598,6 +610,16 @@
             // Guru
             const [teacherPass, setTeacherPass] = useState('');
             const [mapelList, setMapelList] = useState(MAPEL_LIST);
+            // Akses kelas guru per mapel: {Matematika: ['Kelas VII', ...]}; null = semua (admin)
+            const [mapelAkses, setMapelAkses] = useState(null);
+            const aksesDariServer = (arr) => {
+                if (!arr) return null;
+                const o = {};
+                arr.forEach(a => { o[a.mapel] = a.kelas || []; });
+                return o;
+            };
+            const levelsFor = (m) => (!mapelAkses ? TINGKAT_ALL : (mapelAkses[m] || []));
+            const defaultKelasFor = (m) => { const l = levelsFor(m); return l.length === TINGKAT_ALL.length ? 'Semua Kelas' : (l[0] || 'Semua Kelas'); };
             const [adminUser, setAdminUser] = useState('');
             const [guruUser, setGuruUser] = useState('');
             const [guruNama, setGuruNama] = useState('');
@@ -617,7 +639,7 @@
             // Teks bacaan (stimulus) bersama
             const [passages, setPassages] = useState([]);              // guru
             const [selectedBacaanInput, setSelectedBacaanInput] = useState('');
-            const emptyPassage = () => ({ id: null, title: '', text: '', imageUrl: '', kelas: 'Semua Kelas' });
+            const emptyPassage = (m) => ({ id: null, title: '', text: '', imageUrl: '', kelas: m ? defaultKelasFor(m) : 'Semua Kelas' });
             const [passageForm, setPassageForm] = useState(emptyPassage());
             const [passageError, setPassageError] = useState('');
             const [isSavingPassage, setIsSavingPassage] = useState(false);
@@ -799,6 +821,7 @@
                         if (r && r.ok) {
                             if (role !== 'admin' && r.mapel) {
                                 setMapelList(r.mapel);
+                                setMapelAkses(aksesDariServer(r.akses));
                                 if (selectedTeacherMapel && !r.mapel.includes(selectedTeacherMapel)) setSelectedTeacherMapel('');
                             }
                             fetchResultsFromGas();
@@ -1185,8 +1208,11 @@
                     if (r && r.ok) {
                         const ml = r.mapel || [];
                         setGuruNama(r.nama || guruUser.trim());
+                        const ak = aksesDariServer(r.akses);
+                        setMapelAkses(ak);
                         setMapelList(ml);
                         setSelectedTeacherMapel(ml.length === 1 ? ml[0] : '');
+                        if (ml.length === 1) setSelectedKelasInput((ak && ak[ml[0]] && ak[ml[0]][0]) || 'Kelas VII');
                         setTokenInfo(null);
                         setActiveGuruMenu('input_soal');
                         setStep('guru_dashboard');
@@ -1207,7 +1233,10 @@
             const fetchMapelList = async (passOverride) => {
                 try {
                     const r = await gasGet({ action: 'getMapelList', pass: passOverride || teacherPass });
-                    if (r && r.ok && r.mapel && r.mapel.length) setMapelList(r.mapel);
+                    if (r && r.ok) {
+                        if (r.mapel && r.mapel.length) setMapelList(r.mapel);
+                        if (r.akses) setMapelAkses(aksesDariServer(r.akses));
+                    }
                 } catch (e) {}
             };
 
@@ -1277,6 +1306,10 @@
 
             const saveGuruForm = async () => {
                 const f = guruForm;
+                if (f.mapel.some(x => x.kelas.length === 0)) {
+                    setAdminMsg({ type: 'err', text: 'Pilih minimal satu kelas (7/8/9) untuk setiap mapel yang dicentang.' });
+                    return;
+                }
                 const ok = await adminAct({
                     action: f.id ? 'updateGuru' : 'addGuru',
                     id: f.id, nama: f.nama, username: f.username, password: f.password,
@@ -1315,7 +1348,10 @@
             const selectSubjectForTeacher = (m) => {
                 setSelectedTeacherMapel(m);
                 setSelectedBacaanInput('');
-                setPassageForm(emptyPassage());
+                setSelectedKelasInput(levelsFor(m)[0] || 'Kelas VII');
+                setFilterDaftarKelas('ALL');
+                setFilterKelas('ALL');
+                setPassageForm(emptyPassage(m));
                 setPassageError('');
                 setTokenInfo(null);
                 setTokenError('');
@@ -1388,7 +1424,7 @@
                 };
                 setPassages(prev => isEdit ? prev.map(x => String(x.id) === item.id ? item : x) : [...prev, item]);
                 await postToGas({ action: isEdit ? 'updatePassage' : 'addPassage', ...item }, "Gagal menyimpan teks bacaan");
-                setPassageForm(emptyPassage());
+                setPassageForm(emptyPassage(selectedTeacherMapel));
                 setIsSavingPassage(false);
             };
 
@@ -1401,7 +1437,7 @@
                 setPassages(prev => prev.filter(x => String(x.id) !== String(p.id)));
                 setQuestions(prev => prev.map(q => String(q.bacaanId || '') === String(p.id) ? { ...q, bacaanId: '' } : q));
                 if (String(selectedBacaanInput) === String(p.id)) setSelectedBacaanInput('');
-                if (passageForm.id && String(passageForm.id) === String(p.id)) setPassageForm(emptyPassage());
+                if (passageForm.id && String(passageForm.id) === String(p.id)) setPassageForm(emptyPassage(selectedTeacherMapel));
                 await postToGas({ action: 'deletePassage', id: p.id }, "Gagal menghapus teks bacaan");
             };
 
@@ -1588,12 +1624,13 @@
                 setExamPassages([]);
                 setPassages([]);
                 setTicket('');
-                setStudent({ name: '', nisn: '', kelas: 'Kelas VII', token: '' });
+                setStudent({ name: '', nisn: '', kelas: '7A', token: '' });
                 setTeacherPass('');
                 setAdminUser('');
                 setGuruUser('');
                 setGuruNama('');
                 setMapelList(MAPEL_LIST);
+                setMapelAkses(null);
                 setAdminView('home');
                 setAdminStats(null);
                 setAdminGuru([]);
@@ -1733,9 +1770,7 @@
                                                         value={student.kelas}
                                                         onChange={(e) => setStudent({ ...student, kelas: e.target.value })}
                                                     >
-                                                        <option value="Kelas VII" className={t.optBg}>Kelas VII</option>
-                                                        <option value="Kelas VIII" className={t.optBg}>Kelas VIII</option>
-                                                        <option value="Kelas IX" className={t.optBg}>Kelas IX</option>
+                                                        {KELAS_SISWA.map(k => <option key={k} value={k} className={t.optBg}>{k}</option>)}
                                                     </select>
                                                 </div>
                                             </div>
@@ -1915,7 +1950,8 @@
                     </div>
                 ) : null;
 
-                const toggleFormMapel = (m) => setGuruForm(f => ({ ...f, mapel: f.mapel.includes(m) ? f.mapel.filter(x => x !== m) : [...f.mapel, m] }));
+                const toggleFormMapel = (m) => setGuruForm(f => ({ ...f, mapel: f.mapel.some(x => x.mapel === m) ? f.mapel.filter(x => x.mapel !== m) : [...f.mapel, { mapel: m, kelas: TINGKAT_ALL.slice() }] }));
+                const toggleFormKelas = (m, k) => setGuruForm(f => ({ ...f, mapel: f.mapel.map(x => x.mapel !== m ? x : { ...x, kelas: x.kelas.includes(k) ? x.kelas.filter(y => y !== k) : [...x.kelas, k] }) }));
 
                 return withModals(
                     <div className={`min-h-screen ${t.bg} flex flex-col transition-colors duration-300`}>
@@ -2006,14 +2042,28 @@
                                                 <input id="g-pass" type="text" autoComplete="off" className={inputCls} value={guruForm.password} onChange={e => setGuruForm({ ...guruForm, password: e.target.value })} />
                                             </div>
                                             <div>
-                                                <label className={`block text-xs ${t.label} mb-1.5`}>Mapel yang boleh diakses ({guruForm.mapel.length})</label>
-                                                <div className="grid grid-cols-2 gap-1.5 max-h-52 overflow-y-auto pr-1">
-                                                    {mapelList.map(m => (
-                                                        <label key={m} className={`flex items-center gap-2 text-xs px-2.5 py-2 rounded-lg border cursor-pointer ${guruForm.mapel.includes(m) ? 'bg-indigo-50 dark:bg-indigo-950/70 border-indigo-400 text-indigo-700 dark:text-indigo-300 font-bold' : `${t.btnSecondary}`}`}>
-                                                            <input type="checkbox" data-mapel={m} checked={guruForm.mapel.includes(m)} onChange={() => toggleFormMapel(m)} />
-                                                            <span>{m}</span>
-                                                        </label>
-                                                    ))}
+                                                <label className={`block text-xs ${t.label} mb-1.5`}>Mapel & kelas yang boleh diakses ({guruForm.mapel.length} mapel)</label>
+                                                <div className="grid grid-cols-1 gap-1.5 max-h-64 overflow-y-auto pr-1">
+                                                    {mapelList.map(m => {
+                                                        const sel = guruForm.mapel.find(x => x.mapel === m);
+                                                        return (
+                                                            <div key={m} className={`flex items-center justify-between gap-2 text-xs px-2.5 py-2 rounded-lg border ${sel ? 'bg-indigo-50 dark:bg-indigo-950/70 border-indigo-400' : t.btnSecondary}`}>
+                                                                <label className={`flex items-center gap-2 cursor-pointer ${sel ? 'text-indigo-700 dark:text-indigo-300 font-bold' : ''}`}>
+                                                                    <input type="checkbox" data-mapel={m} checked={!!sel} onChange={() => toggleFormMapel(m)} />
+                                                                    <span>{m}</span>
+                                                                </label>
+                                                                {sel && (
+                                                                    <div className="flex items-center gap-1">
+                                                                        <span className={`text-[10px] ${t.sub} mr-0.5`}>Kelas</span>
+                                                                        {TINGKAT_ALL.map(k => (
+                                                                            <button key={k} type="button" data-kelas={m + '|' + k} onClick={() => toggleFormKelas(m, k)}
+                                                                                className={`w-7 h-7 rounded-lg text-[11px] font-bold border transition ${sel.kelas.includes(k) ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-transparent border-slate-300 dark:border-slate-600 text-slate-400'}`}>{TINGKAT_LABEL[k]}</button>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })}
                                                 </div>
                                             </div>
                                             <label className={`flex items-center gap-2 text-xs ${t.label}`}>
@@ -2042,13 +2092,13 @@
                                                                     <div className={`text-[11px] ${t.sub}`}>@{g.username}</div>
                                                                 </div>
                                                                 <div className="flex gap-1.5">
-                                                                    <button onClick={() => { setAdminMsg({ type: '', text: '' }); setGuruForm({ id: g.id, nama: g.nama, username: g.username, password: '', mapel: g.mapel.filter(m => mapelList.includes(m)), aktif: g.aktif }); }} className="px-3 py-1.5 bg-indigo-600/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-600/20 rounded-lg text-[11px] font-bold border border-indigo-500/30"><i className="fas fa-pen mr-1"></i>Ubah</button>
+                                                                    <button onClick={() => { setAdminMsg({ type: '', text: '' }); setGuruForm({ id: g.id, nama: g.nama, username: g.username, password: '', mapel: (g.akses || []).filter(a => mapelList.includes(a.mapel)), aktif: g.aktif }); }} className="px-3 py-1.5 bg-indigo-600/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-600/20 rounded-lg text-[11px] font-bold border border-indigo-500/30"><i className="fas fa-pen mr-1"></i>Ubah</button>
                                                                     <button onClick={() => removeGuru(g)} className="px-3 py-1.5 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 rounded-lg text-[11px] font-bold border border-red-500/30"><i className="fas fa-trash mr-1"></i>Hapus</button>
                                                                 </div>
                                                             </div>
                                                             <div className="flex flex-wrap gap-1.5 mt-2.5">
                                                                 {g.mapel.length === 0 ? <span className={`text-[11px] ${t.sub} italic`}>Belum ada mapel yang di-mapping</span> :
-                                                                    g.mapel.map(m => <span key={m} className="text-[10px] px-2 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-bold">{m}</span>)}
+                                                                    (g.akses || []).map(a => <span key={a.mapel} className="text-[10px] px-2 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-bold">{a.mapel} · Kelas {a.kelas.map(k => TINGKAT_LABEL[k]).join(', ') || '-'}</span>)}
                                                             </div>
                                                         </div>
                                                     ))}
@@ -2203,12 +2253,12 @@
                                         <i className="fas fa-circle-info mr-1.5"></i>Akun Anda belum dimapping ke mata pelajaran mana pun. Hubungi admin untuk menambahkan mapel.
                                     </div>
                                 )}
-                                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 w-full">
+                                <div className="flex flex-wrap justify-center gap-4 w-full">
                                     {mapelList.map((m) => (
                                         <button
                                             key={m}
                                             onClick={() => selectSubjectForTeacher(m)}
-                                            className={`${theme === 'light' ? 'bg-white hover:bg-indigo-50/80 border-slate-200 text-slate-800' : 'glass-panel hover:bg-indigo-600/20 border-slate-800/80 text-white'} border rounded-2xl p-5 text-center transition-all duration-200 group flex flex-col items-center gap-3 shadow-sm hover:shadow-md cursor-pointer`}
+                                            className={`${theme === 'light' ? 'bg-white hover:bg-indigo-50/80 border-slate-200 text-slate-800' : 'glass-panel hover:bg-indigo-600/20 border-slate-800/80 text-white'} w-40 sm:w-48 border rounded-2xl p-5 text-center transition-all duration-200 group flex flex-col items-center gap-3 shadow-sm hover:shadow-md cursor-pointer`}
                                         >
                                             <div className="w-12 h-12 bg-indigo-50 dark:bg-slate-900 group-hover:bg-indigo-600 text-indigo-600 dark:text-indigo-400 group-hover:text-white rounded-2xl flex items-center justify-center border border-indigo-200 dark:border-indigo-500/30 transition-all duration-200 shadow-sm">
                                                 <i className="fas fa-book-open text-lg"></i>
@@ -2226,6 +2276,7 @@
                 }
 
                 // --- Dashboard per mapel ---
+                const kelasLevels = levelsFor(selectedTeacherMapel);
                 const menuBtn = (key, icon, label, onClick) => (
                     <button
                         onClick={onClick || (() => setActiveGuruMenu(key))}
@@ -2283,9 +2334,7 @@
                                             <div>
                                                 <label className={`block text-xs ${t.label} mb-1.5`}>Tingkat Kelas *</label>
                                                 <select className={`w-full ${t.select} rounded-xl px-4 py-2.5 text-xs transition cursor-pointer`} value={selectedKelasInput} onChange={(e) => setSelectedKelasInput(e.target.value)}>
-                                                    <option value="Kelas VII" className={t.optBg}>Kelas VII</option>
-                                                    <option value="Kelas VIII" className={t.optBg}>Kelas VIII</option>
-                                                    <option value="Kelas IX" className={t.optBg}>Kelas IX</option>
+                                                    {kelasLevels.map(k => <option key={k} value={k} className={t.optBg}>{k}</option>)}
                                                 </select>
                                             </div>
                                             <div>
@@ -2458,9 +2507,7 @@
                                                 </button>
                                                 <select className={`${t.select} rounded-xl px-3 py-2 text-xs transition cursor-pointer`} value={filterDaftarKelas} onChange={(e) => setFilterDaftarKelas(e.target.value)}>
                                                     <option value="ALL" className={t.optBg}>Semua Kelas</option>
-                                                    <option value="Kelas VII" className={t.optBg}>Kelas VII</option>
-                                                    <option value="Kelas VIII" className={t.optBg}>Kelas VIII</option>
-                                                    <option value="Kelas IX" className={t.optBg}>Kelas IX</option>
+                                                    {kelasLevels.map(k => <option key={k} value={k} className={t.optBg}>{k}</option>)}
                                                 </select>
                                             </div>
                                         </div>
@@ -2579,7 +2626,7 @@
                                                 <div>
                                                     <label className={`block text-xs ${t.label} mb-1.5`}>Kelas</label>
                                                     <select className={`w-full ${t.select} rounded-xl px-3 py-2.5 text-xs cursor-pointer`} value={passageForm.kelas} onChange={(e) => setPassageForm(prev => ({ ...prev, kelas: e.target.value }))}>
-                                                        {['Semua Kelas', 'Kelas VII', 'Kelas VIII', 'Kelas IX'].map(k => <option key={k} value={k} className={t.optBg}>{k}</option>)}
+                                                        {(kelasLevels.length === TINGKAT_ALL.length ? ['Semua Kelas'] : []).concat(kelasLevels).map(k => <option key={k} value={k} className={t.optBg}>{k}</option>)}
                                                     </select>
                                                 </div>
                                             </div>
@@ -2598,7 +2645,7 @@
                                                     {isSavingPassage ? 'Menyimpan...' : (passageForm.id ? 'Simpan Perubahan' : 'Simpan Teks Bacaan')}
                                                 </button>
                                                 {(passageForm.id || passageForm.title || passageForm.text) && (
-                                                    <button onClick={() => { setPassageForm(emptyPassage()); setPassageError(''); }} className={`px-4 py-2.5 rounded-xl text-xs font-medium transition ${t.btnSecondary}`}>Batal / Kosongkan</button>
+                                                    <button onClick={() => { setPassageForm(emptyPassage(selectedTeacherMapel)); setPassageError(''); }} className={`px-4 py-2.5 rounded-xl text-xs font-medium transition ${t.btnSecondary}`}>Batal / Kosongkan</button>
                                                 )}
                                             </div>
                                         </div>
@@ -2641,9 +2688,7 @@
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <select className={`${t.select} rounded-xl px-3 py-2 text-xs transition cursor-pointer`} value={filterKelas} onChange={(e) => setFilterKelas(e.target.value)}>
                                                     <option value="ALL" className={t.optBg}>Semua Kelas</option>
-                                                    <option value="Kelas VII" className={t.optBg}>Kelas VII</option>
-                                                    <option value="Kelas VIII" className={t.optBg}>Kelas VIII</option>
-                                                    <option value="Kelas IX" className={t.optBg}>Kelas IX</option>
+                                                    {KELAS_SISWA.filter(k => kelasLevels.includes(tingkatKelas(k))).map(k => <option key={k} value={k} className={t.optBg}>{k}</option>)}
                                                 </select>
                                                 <button disabled={isLoadingResults} onClick={fetchResultsFromGas} className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold transition flex items-center gap-1.5 shadow-lg shadow-indigo-600/20">
                                                     <i className={`fas fa-rotate ${isLoadingResults ? 'animate-spin' : ''}`}></i><span>Refresh</span>
