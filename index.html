@@ -105,7 +105,7 @@
 
         const MAPEL_LIST = [
             "PAI", "Kemuhammadiyahan", "Bahasa Indonesia", "Bahasa Arab", "IPA",
-            "Seni Rupa", "Pendidikan Pancasila", "Bahasa Jawa", "Matematika", "Bahasa Inggris",
+            "Seni Rupa", "PKn", "Bahasa Jawa", "Matematika", "Bahasa Inggris",
             "Informatika", "IPS", "Penjasorkes", "Simulasi"
         ];
 
@@ -623,6 +623,10 @@
             const [adminUser, setAdminUser] = useState('');
             const [guruUser, setGuruUser] = useState('');
             const [guruNama, setGuruNama] = useState('');
+            const [showPwModal, setShowPwModal] = useState(false);
+            const [pwForm, setPwForm] = useState({ lama: '', baru: '', ulang: '' });
+            const [pwMsg, setPwMsg] = useState({ type: '', text: '' });
+            const [pwBusy, setPwBusy] = useState(false);
             const [adminView, setAdminView] = useState('home'); // home | guru | mapel | pilih_mapel
             const [adminTarget, setAdminTarget] = useState('daftar_soal');
             const [adminStats, setAdminStats] = useState(null);
@@ -1191,6 +1195,31 @@
                 } catch (e) { console.error(label, e); }
             };
 
+            const openPwModal = () => { setPwForm({ lama: '', baru: '', ulang: '' }); setPwMsg({ type: '', text: '' }); setShowPwModal(true); };
+            const submitPassword = async () => {
+                if (pwBusy) return;
+                if (!pwForm.lama || !pwForm.baru) { setPwMsg({ type: 'err', text: 'Semua kolom wajib diisi.' }); return; }
+                if (pwForm.baru.length < 6) { setPwMsg({ type: 'err', text: 'Password baru minimal 6 karakter.' }); return; }
+                if (pwForm.baru !== pwForm.ulang) { setPwMsg({ type: 'err', text: 'Konfirmasi password baru tidak sama.' }); return; }
+                if (pwForm.lama !== teacherPass) { setPwMsg({ type: 'err', text: 'Password lama salah.' }); return; }
+                setPwBusy(true);
+                setPwMsg({ type: '', text: '' });
+                try {
+                    const r = await gasGet({ action: 'ubahPassword', pass: pwForm.lama, newpass: pwForm.baru });
+                    if (r && r.ok) {
+                        setTeacherPass(pwForm.baru);
+                        setPwForm({ lama: '', baru: '', ulang: '' });
+                        setPwMsg({ type: 'ok', text: 'Password berhasil diubah. Gunakan password baru saat login berikutnya.' });
+                    } else {
+                        setPwMsg({ type: 'err', text: (r && r.message) || 'Gagal mengubah password.' });
+                    }
+                } catch (e) {
+                    setPwMsg({ type: 'err', text: 'Tidak dapat terhubung ke server.' });
+                } finally {
+                    setPwBusy(false);
+                }
+            };
+
             const handleTeacherLogin = async () => {
                 if (isLoggingIn) return;
                 setTeacherError('');
@@ -1629,6 +1658,7 @@
                 setAdminUser('');
                 setGuruUser('');
                 setGuruNama('');
+                setShowPwModal(false);
                 setMapelList(MAPEL_LIST);
                 setMapelAkses(null);
                 setAdminView('home');
@@ -1645,6 +1675,33 @@
             // ---------- Modal global (tampil di semua layar) ----------
             const globalModals = (
                 <React.Fragment>
+                    {showPwModal && role !== 'admin' && (
+                        <div className={`fixed inset-0 ${t.modalBg} z-[60] flex items-center justify-center p-4`}>
+                            <div className={`${t.modalContent} rounded-3xl p-6 max-w-sm w-full`}>
+                                <h3 className={`text-base font-bold ${t.title} mb-1 flex items-center gap-2`}>
+                                    <i className="fas fa-key text-amber-500"></i> Ubah Password
+                                </h3>
+                                <p className={`text-xs ${t.sub} mb-4`}>Akun: <b>{guruUser}</b> (username tidak dapat diubah)</p>
+                                {pwMsg.text && (
+                                    <div className={`rounded-xl p-2.5 text-xs font-medium mb-3 border ${pwMsg.type === 'ok' ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 border-red-500/40 text-red-600 dark:text-red-300'}`}>{pwMsg.text}</div>
+                                )}
+                                {[['lama', 'Password Lama', 'pw-lama'], ['baru', 'Password Baru (min. 6 karakter)', 'pw-baru'], ['ulang', 'Ulangi Password Baru', 'pw-ulang']].map(([k, label, id]) => (
+                                    <div key={k} className="mb-3">
+                                        <label className={`block text-xs ${t.label} mb-1`}>{label}</label>
+                                        <input id={id} type="password" autoComplete="new-password" className={`w-full rounded-xl ${t.input} px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none`}
+                                            value={pwForm[k]} onChange={(e) => setPwForm({ ...pwForm, [k]: e.target.value })}
+                                            onKeyDown={(e) => { if (e.key === 'Enter') submitPassword(); }} />
+                                    </div>
+                                ))}
+                                <div className="flex gap-2 mt-4">
+                                    <button id="pw-save" disabled={pwBusy} onClick={submitPassword} className="flex-1 py-2.5 bg-gradient-to-r from-indigo-600 to-violet-600 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2">
+                                        <i className={`fas ${pwBusy ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`}></i>Simpan
+                                    </button>
+                                    <button onClick={() => setShowPwModal(false)} className={`px-4 py-2.5 rounded-xl text-xs font-bold ${t.btnSecondary}`}>Tutup</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                     {showSettingsModal && (
                         <div className={`fixed inset-0 ${t.modalBg} z-[60] flex items-center justify-center p-4`}>
                             <div className={`${t.modalContent} rounded-3xl p-6 max-w-lg w-full`}>
@@ -2224,6 +2281,12 @@
                                 <i className="fas fa-database text-indigo-500"></i>
                                 <span className="hidden sm:inline">{gasUrl ? "Database Sheets Aktif" : "Set Web App URL"}</span>
                             </button>
+                            {role !== 'admin' && (
+                                <button id="btn-ubah-pw" onClick={openPwModal} className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 transition ${t.btnSecondary}`}>
+                                    <i className="fas fa-key text-amber-500"></i>
+                                    <span className="hidden sm:inline">Ubah Password</span>
+                                </button>
+                            )}
                             <button onClick={handleLogout} className="px-3.5 py-2 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 rounded-xl text-xs font-semibold border border-red-500/30 flex items-center gap-1.5 transition">
                                 <i className="fas fa-right-from-bracket"></i>
                                 <span>Keluar</span>
