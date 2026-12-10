@@ -105,8 +105,8 @@
 
         const MAPEL_LIST = [
             "PAI", "Kemuhammadiyahan", "Bahasa Indonesia", "Bahasa Arab", "IPA",
-            "Seni Rupa", "PKn", "Bahasa Jawa", "Matematika", "Bahasa Inggris",
-            "Informatika", "IPS", "Penjasorkes", "Simulasi"
+            "Seni Rupa", "Pendidikan Pancasila", "Bahasa Jawa", "Matematika", "Bahasa Inggris",
+            "Informatika", "IPS", "Penjasorkes", "Simulasi", "Observasi SPMB"
         ];
 
         const DEFAULT_QUESTIONS = [
@@ -1023,9 +1023,26 @@
                 const onFullscreen = () => {
                     if (!document.fullscreenElement) addViolation("Keluar dari Mode Layar Penuh (Fullscreen)");
                 };
+                // Screenshot: Windows (PrintScreen / Win+Shift+S) dan Mac (Cmd+Shift+3/4/5)
+                const bersihkanClipboard = () => { try { navigator.clipboard && navigator.clipboard.writeText(' '); } catch (err) {} };
+                const onKeyUp = (e) => {
+                    if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
+                        bersihkanClipboard();
+                        addViolation('Percobaan Screenshot (PrintScreen)');
+                    }
+                };
                 const onKeyDown = (e) => {
                     const k = (e.key || '').toLowerCase();
                     const mod = e.ctrlKey || e.metaKey;
+                    const ssMac = e.metaKey && e.shiftKey && ['Digit3', 'Digit4', 'Digit5'].includes(e.code);
+                    const ssWin = (e.metaKey && e.shiftKey && k === 's') || (e.metaKey && (e.key === 'PrintScreen' || e.code === 'PrintScreen'));
+                    if (ssMac || ssWin || e.key === 'PrintScreen' || e.code === 'PrintScreen') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        bersihkanClipboard();
+                        addViolation('Percobaan Screenshot / Tangkapan Layar');
+                        return false;
+                    }
                     if (
                         e.key === 'F12' || e.key === 'PrintScreen' ||
                         (mod && e.shiftKey && ['i', 'j', 'c'].includes(k)) ||
@@ -1044,6 +1061,7 @@
                 window.addEventListener('blur', onBlur);
                 document.addEventListener('fullscreenchange', onFullscreen);
                 window.addEventListener('keydown', onKeyDown);
+                window.addEventListener('keyup', onKeyUp);
                 document.addEventListener('contextmenu', onContext);
                 document.addEventListener('copy', onCopyPaste);
                 document.addEventListener('paste', onCopyPaste);
@@ -1053,6 +1071,7 @@
                     window.removeEventListener('blur', onBlur);
                     document.removeEventListener('fullscreenchange', onFullscreen);
                     window.removeEventListener('keydown', onKeyDown);
+                    window.removeEventListener('keyup', onKeyUp);
                     document.removeEventListener('contextmenu', onContext);
                     document.removeEventListener('copy', onCopyPaste);
                     document.removeEventListener('paste', onCopyPaste);
@@ -1496,6 +1515,20 @@
                 setQuestions(prev => sortQuestionsByRules(prev.map(q => q.id === updatedQ.id ? updatedQ : q)));
                 setEditingQuestion(null);
                 await postToGas({ action: 'updateQuestion', ...toServerQuestion(updatedQ) }, "Gagal memperbarui soal di Google Sheets");
+            };
+
+            // Tampilkan / sembunyikan soal dari ujian (tanpa menghapus)
+            const toggleSoalTampil = async (q) => {
+                const baru = q.tampil === false; // sekarang tersembunyi -> jadi tampil
+                const set = (v) => setQuestions(prev => prev.map(x => x.id === q.id ? { ...x, tampil: v } : x));
+                set(baru);
+                try {
+                    const r = await gasGet({ action: 'setSoalTampil', pass: teacherPass, mapel: q.mapel || selectedTeacherMapel, id: q.id, tampil: baru ? 'true' : 'false' });
+                    if (!r || !r.ok) { set(!baru); window.alert((r && r.message) || 'Gagal mengubah status soal.'); }
+                } catch (e) {
+                    set(!baru);
+                    window.alert('Tidak dapat terhubung ke server. Status soal tidak berubah.');
+                }
             };
 
             const confirmDeleteQuestion = async () => {
@@ -2598,10 +2631,22 @@
                                             <div className={`text-center py-10 ${t.sub} text-xs`}>Belum ada soal untuk mata pelajaran ini.</div>
                                         )}
 
+                                        {bankQuestions.length > 0 && (
+                                            <div id="ringkas-tampil" className={`${t.cardInner} rounded-xl px-3.5 py-2.5 mb-3 text-[11px] flex flex-wrap items-center gap-x-4 gap-y-1`}>
+                                                <span className={`font-bold ${t.title}`}><i className="fas fa-eye text-emerald-500 mr-1.5"></i>Tampil di ujian: {bankQuestions.filter(q => q.tampil !== false).length} dari {bankQuestions.length} soal</span>
+                                                {Object.keys(TYPE_LABELS).map(tp => {
+                                                    const all = bankQuestions.filter(q => (q.type || 'pilihan_ganda') === tp);
+                                                    if (!all.length) return null;
+                                                    return <span key={tp} className={t.sub}>{TYPE_LABELS[tp]}: <b>{all.filter(q => q.tampil !== false).length}/{all.length}</b></span>;
+                                                })}
+                                            </div>
+                                        )}
+
                                         <div className="space-y-3">
                                             {bankQuestions.map((q, idx) => (
-                                                <div key={q.id || idx} className={`${t.cardInner} rounded-2xl p-4 relative`}>
+                                                <div key={q.id || idx} data-soal={q.id} data-tampil={q.tampil === false ? 'false' : 'true'} className={`${t.cardInner} rounded-2xl p-4 relative ${q.tampil === false ? 'opacity-60 border border-dashed border-slate-400' : ''}`}>
                                                     <div className="flex flex-wrap items-center gap-2 mb-2">
+                                                        {q.tampil === false && <span className="px-2.5 py-0.5 bg-slate-500/15 text-slate-600 dark:text-slate-300 text-[10px] font-bold rounded-lg border border-slate-400/40"><i className="fas fa-eye-slash mr-1"></i>DISEMBUNYIKAN</span>}
                                                         <span className="px-2.5 py-0.5 bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold rounded-lg border border-indigo-200 dark:border-indigo-500/30">{q.mapel || selectedTeacherMapel}</span>
                                                         <span className="px-2.5 py-0.5 bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold rounded-lg border border-emerald-200 dark:border-emerald-500/30">{q.kelas || 'Semua Kelas'}</span>
                                                         <span className="px-2.5 py-0.5 bg-violet-50 dark:bg-violet-950/80 text-violet-700 dark:text-violet-300 text-[10px] font-bold rounded-lg border border-violet-200 dark:border-violet-500/30 uppercase">{TYPE_LABELS[q.type || 'pilihan_ganda']}</span>
@@ -2668,6 +2713,9 @@
                                                     )}
 
                                                     <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-900">
+                                                        <button data-toggle-tampil={q.id} onClick={() => toggleSoalTampil(q)} className={`px-3 py-1 rounded-lg text-xs font-medium transition flex items-center gap-1 ${t.btnSecondary} ${q.tampil === false ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-300'}`}>
+                                                            <i className={`fas ${q.tampil === false ? 'fa-eye' : 'fa-eye-slash'}`}></i><span>{q.tampil === false ? 'Tampilkan' : 'Sembunyikan'}</span>
+                                                        </button>
                                                         <button onClick={() => setEditingQuestion({ ...q, options: q.options ? [...q.options] : ['', '', '', ''], optionImages: q.optionImages ? [...q.optionImages] : ['', '', '', ''], pairs: q.pairs ? q.pairs.map(p => ({ ...p })) : [], decoys: q.decoys ? q.decoys.map(d => ({ ...d })) : [] })} className={`px-3 py-1 rounded-lg text-xs font-medium transition flex items-center gap-1 ${t.btnSecondary} text-amber-600 dark:text-amber-400`}>
                                                             <i className="fas fa-pen-to-square"></i><span>Edit</span>
                                                         </button>
@@ -3238,7 +3286,7 @@
                                         <i className="fas fa-triangle-exclamation text-sm"></i> ATURAN PENTING & KEAMANAN UJIAN:
                                     </div>
                                     <p>1. Ujian berjalan dalam mode <strong>Layar Penuh (Fullscreen)</strong>.</p>
-                                    <p>2. Dilarang berpindah tab, berpindah aplikasi, meminimize window, atau menekan tombol F12 / PrintScreen / Copy-Paste.</p>
+                                    <p>2. Dilarang berpindah tab, berpindah aplikasi, meminimize window, atau menekan tombol F12 / PrintScreen / mengambil screenshot / Copy-Paste.</p>
                                     <p>3. Soal dikerjakan berurutan per jenis. Setiap pindah jenis soal ada jeda membaca petunjuk {TRANSITION_SECONDS} detik.</p>
                                     <p>4. Soal Uraian baru terbuka setelah <strong>55%</strong> waktu ujian berjalan.</p>
                                     <p>5. Jika melakukan pelanggaran sebanyak {MAX_VIOLATIONS}x, sistem akan <strong>OTOMATIS MENGHENTIKAN UJIAN & MENDISKUALIFIKASI</strong>.</p>
